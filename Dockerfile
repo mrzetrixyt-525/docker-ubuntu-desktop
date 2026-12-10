@@ -1,17 +1,62 @@
-FROM --platform=linux/amd64 ubuntu:22.04
+FROM --platform=linux/amd64 ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt update -y && apt install --no-install-recommends -y xfce4 xfce4-goodies tigervnc-standalone-server novnc websockify sudo xterm init systemd snapd vim net-tools curl wget git tzdata
-RUN apt update -y && apt install -y dbus-x11 x11-utils x11-xserver-utils x11-apps
-RUN apt install software-properties-common -y
-RUN add-apt-repository ppa:mozillateam/ppa -y
-RUN echo 'Package: *' >> /etc/apt/preferences.d/mozilla-firefox
-RUN echo 'Pin: release o=LP-PPA-mozillateam' >> /etc/apt/preferences.d/mozilla-firefox
-RUN echo 'Pin-Priority: 1001' >> /etc/apt/preferences.d/mozilla-firefox
-RUN echo 'Unattended-Upgrade::Allowed-Origins:: "LP-PPA-mozillateam:jammy";' | tee /etc/apt/apt.conf.d/51unattended-upgrades-firefox
-RUN apt update -y && apt install -y firefox
-RUN apt update -y && apt install -y xubuntu-icon-theme
-RUN touch /root/.Xauthority
-EXPOSE 5901
+ENV LANG=en_US.UTF-8
+ENV LC_ALL=en_US.UTF-8
+ENV DISPLAY=:1
+ENV VNC_GEOMETRY=1024x768
+ENV PORT=6080
+
+# Install desktop, VNC/noVNC, Firefox prerequisites, and CLI utilities
+RUN apt-get update -y && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    gnupg \
+    locales \
+    xfce4 \
+    xfce4-goodies \
+    xubuntu-icon-theme \
+    tigervnc-standalone-server \
+    novnc \
+    websockify \
+    openssl \
+    sudo \
+    xterm \
+    dbus-x11 \
+    x11-utils \
+    x11-xserver-utils \
+    x11-apps \
+    vim \
+    net-tools \
+    curl \
+    wget \
+    git \
+    tzdata \
+    && locale-gen en_US.UTF-8 \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# Install non-snap Firefox from Mozilla's official APT repository for Ubuntu 24.04 (noble)
+RUN install -d -m 0755 /etc/apt/keyrings \
+    && wget -q https://packages.mozilla.org/apt/repo-signing-key.gpg -O- \
+       | tee /etc/apt/keyrings/packages.mozilla.org.asc > /dev/null \
+    && printf "Types: deb\nURIs: https://packages.mozilla.org/apt\nSuites: noble\nComponents: main\nSigned-By: /etc/apt/keyrings/packages.mozilla.org.asc\n" \
+       > /etc/apt/sources.list.d/mozilla.sources \
+    && printf "Package: firefox*\nPin: origin packages.mozilla.org\nPin-Priority: 1001\n" \
+       > /etc/apt/preferences.d/mozilla \
+    && printf 'Unattended-Upgrade::Allowed-Origins:: "LP-PPA-mozillateam:noble";\n' \
+       > /etc/apt/apt.conf.d/51unattended-upgrades-firefox \
+    && apt-get update -y \
+    && apt-get install -y --no-install-recommends firefox \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# Configure TigerVNC to launch XFCE4 cleanly
+RUN mkdir -p /root/.vnc /etc/vnc && touch /root/.Xauthority \
+    && printf '#!/bin/sh\nunset SESSION_MANAGER\nunset DBUS_SESSION_BUS_ADDRESS\nexec startxfce4\n' > /root/.vnc/xstartup \
+    && chmod +x /root/.vnc/xstartup
+
+# Start VNC on :1 (5901) and bind noVNC to Railway's $PORT (default 6080)
+RUN printf '#!/usr/bin/env bash\nset -euo pipefail\nmkdir -p /etc/vnc\nif [ ! -f /etc/vnc/self.pem ]; then\n  openssl req -new -subj "/C=JP" -x509 -days 365 -nodes -out /etc/vnc/self.pem -keyout /etc/vnc/self.pem >/dev/null 2>&1\nfi\nvncserver :1 -localhost no -SecurityTypes None -geometry "${VNC_GEOMETRY:-1024x768}" --I-KNOW-THIS-IS-INSECURE\nexec websockify --web=/usr/share/novnc/ --cert=/etc/vnc/self.pem "0.0.0.0:${PORT:-6080}" localhost:5901\n' > /usr/local/bin/entrypoint.sh \
+    && chmod +x /usr/local/bin/entrypoint.sh
+
 EXPOSE 6080
-CMD bash -c "vncserver -localhost no -SecurityTypes None -geometry 1024x768 --I-KNOW-THIS-IS-INSECURE && openssl req -new -subj "/C=JP" -x509 -days 365 -nodes -out self.pem -keyout self.pem && websockify -D --web=/usr/share/novnc/ --cert=self.pem 6080 localhost:5901 && tail -f /dev/null"
+
+CMD ["/usr/local/bin/entrypoint.sh"]
